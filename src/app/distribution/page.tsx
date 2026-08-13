@@ -114,7 +114,9 @@ export default async function DistributionPage({
           <dt className="text-muted-foreground text-sm">Allocated share</dt>
           <dd className="mt-1 font-medium tabular-nums">
             {share}%
-            {share !== 100 && (
+            {/* Only under-allocation is possible now: the share cap deactivates
+                brokers rather than letting the total pass 100. */}
+            {share < 100 && (
               <span className="text-warning ml-2 text-xs font-normal">
                 treated as relative weights
               </span>
