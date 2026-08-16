@@ -12,6 +12,7 @@ import {
   type SetBrokersFormValues,
   type SetBrokersInput,
 } from "@/lib/schemas";
+import { activeTotal, capActiveBrokers } from "@/lib/share-cap";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -116,7 +117,9 @@ export function DistributionBrokers({
         return {
           brokerId: broker.id,
           percentage: member?.percentage ?? 0,
-          isActive: Boolean(member),
+          // A member that the share cap switched off keeps its row, so the
+          // stored flag is what matters here, not merely being a member.
+          isActive: member?.isActive ?? false,
         };
       }),
     },
@@ -125,17 +128,35 @@ export function DistributionBrokers({
   // useWatch rather than watch(): the latter cannot be memoized safely and
   // re-renders the whole form on every keystroke.
   const values = useWatch({ control, name: "brokers" });
-  const total = values
-    .filter((entry) => entry.isActive)
-    .reduce((sum, entry) => sum + (Number(entry.percentage) || 0), 0);
+
+  // Active shares can never total more than 100%. Applying the cap here shows
+  // the admin, before submitting, exactly which brokers the API will switch
+  // off — the same rule runs server-side.
+  const capped = capActiveBrokers(
+    values.map((entry) => ({
+      brokerId: entry.brokerId,
+      percentage: Number(entry.percentage) || 0,
+      isActive: entry.isActive ?? true,
+    })),
+  );
+  const total = activeTotal(capped);
+  const cappedOutIds = new Set(
+    capped
+      .filter(
+        (entry, index) => (values[index].isActive ?? true) && !entry.isActive,
+      )
+      .map((entry) => entry.brokerId),
+  );
 
   const onSubmit = handleSubmit(async (data) => {
     setFormError(undefined);
 
     try {
-      // Only selected brokers are sent; the API removes the rest.
+      // Every row is sent, capped flags included: the API deletes members that
+      // are absent from the payload, and a broker switched off by the cap has
+      // to keep its row so it can be restored by lowering someone else.
       await http.patch(`/distributions/${distribution.id}/brokers`, {
-        brokers: data.brokers.filter((entry) => entry.isActive),
+        brokers: capActiveBrokers(data.brokers),
       });
       router.refresh();
     } catch (error) {
@@ -156,7 +177,11 @@ export function DistributionBrokers({
             {brokers.map((broker, index) => (
               <div
                 key={broker.id}
-                className="flex flex-wrap items-center gap-3 rounded-md border p-3"
+                className={`flex flex-wrap items-center gap-3 rounded-md border p-3 ${
+                  cappedOutIds.has(broker.id)
+                    ? "border-warning/50 bg-warning/5"
+                    : ""
+                }`}
               >
                 <Controller
                   control={control}
@@ -206,6 +231,15 @@ export function DistributionBrokers({
                 <FieldError
                   message={errors.brokers?.[index]?.percentage?.message}
                 />
+
+                {cappedOutIds.has(broker.id) && (
+                  // The checkbox stays live: lowering another broker's share
+                  // frees room and brings this one straight back.
+                  <p className="text-warning w-full text-sm">
+                    Over 100% — this broker will be switched off and will not
+                    receive leads.
+                  </p>
+                )}
               </div>
             ))}
           </div>
@@ -213,13 +247,25 @@ export function DistributionBrokers({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-muted-foreground text-sm tabular-nums">
               Active total: {total}%
-              {total !== 100 && (
-                // A warning, not a block: the algorithm still works, shares are
-                // simply relative rather than absolute.
+              {cappedOutIds.size > 0 ? (
                 <span className="text-warning">
                   {" "}
-                  · shares are treated as relative weights unless this is 100
+                  ·{" "}
+                  {brokers
+                    .filter((broker) => cappedOutIds.has(broker.id))
+                    .map((broker) => broker.name)
+                    .join(", ")}{" "}
+                  switched off to stay within 100%
                 </span>
+              ) : (
+                total < 100 && (
+                  // Under 100 is allowed: shares are simply relative rather
+                  // than absolute. Over 100 can no longer happen.
+                  <span className="text-warning">
+                    {" "}
+                    · shares are treated as relative weights unless this is 100
+                  </span>
+                )
               )}
             </p>
             <Button type="submit" disabled={isSubmitting}>
